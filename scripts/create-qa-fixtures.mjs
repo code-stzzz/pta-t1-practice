@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+import {emptyState,examSession} from '../dist/core.js';
+const {questions}=JSON.parse(fs.readFileSync(new URL('../dist/data/questions.json',import.meta.url),'utf8'));
+fs.mkdirSync(new URL('../qa/',import.meta.url),{recursive:true});
+const state=emptyState();
+state.exam=examSession(2,questions.filter(q=>q.examId===2).map(q=>q.id),45,Date.now()-46*60000);
+state.exam.answers[questions.find(q=>q.examId===2).id]=['B'];
+fs.writeFileSync(new URL('../qa/expired-exam.json',import.meta.url),JSON.stringify(state));
+fs.writeFileSync(new URL('../qa/empty-backup.json',import.meta.url),JSON.stringify(emptyState()));
+fs.writeFileSync(new URL('../qa/invalid-backup.json',import.meta.url),'{"version":999}');
+console.log('Created three disposable QA backup fixtures.');

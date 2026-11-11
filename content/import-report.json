@@ -1,0 +1,95 @@
+{
+  "questions": 300,
+  "edits": [
+    {
+      "id": "t1-07-s-02",
+      "action": "删除原卷空白 E 选项"
+    },
+    {
+      "id": "t1-08-s-10",
+      "action": "删除选项末尾的答案标注"
+    }
+  ],
+  "sourceFiles": [
+    {
+      "id": 1,
+      "title": "第 1 次认证",
+      "year": 2021,
+      "sourceFile": "第1次CCF PTA编程培训师资认证- T1考卷.pdf",
+      "sourceSha256": "82a7f078ba1415bf6bdc2936365b016f4832b269449c5002c1186ae6f9287030",
+      "questionCount": 30
+    },
+    {
+      "id": 2,
+      "title": "第 2 次认证",
+      "year": 2022,
+      "sourceFile": "第2次CCF PTA编程培训师资认证考试-T1试卷.pdf",
+      "sourceSha256": "1dc16408d3adc7fc2128dcf5ef9cae8c3efff01a15553accbe9e7bcddcba8c4a",
+      "questionCount": 30
+    },
+    {
+      "id": 3,
+      "title": "第 3 次认证",
+      "year": 2022,
+      "sourceFile": "第3次 CCF PTA编程培训师资认证考试-T1试卷.pdf",
+      "sourceSha256": "fe94d46ca25fdfb9207fe51aa4056c9708e40195f36ef15b2bce47b39d578b3a",
+      "questionCount": 30
+    },
+    {
+      "id": 4,
+      "title": "第 4 次认证",
+      "year": 2023,
+      "sourceFile": "第4次 CCF PTA编程培训师资认证考试-T1试卷.pdf",
+      "sourceSha256": "e392a68817803ea91e6b41749a3510a4260bce590a5b906ea01d60f4bf9454c7",
+      "questionCount": 30
+    },
+    {
+      "id": 5,
+      "title": "第 5 次认证",
+      "year": 2023,
+      "sourceFile": "第5次 CCF PTA编程培训师资认证考试-T1试卷.pdf",
+      "sourceSha256": "3e36835b4d93abc118e0b375c087b5060a4005f07e886afb93e515298412d445",
+      "questionCount": 30
+    },
+    {
+      "id": 6,
+      "title": "第 6 次认证",
+      "year": 2024,
+      "sourceFile": "第6次 CCF PTA编程培训师资认证-T1试卷.pdf",
+      "sourceSha256": "123b2560230aade91f6e6f82b33aee12f18f4dc60ed6529fc0083a1c8fb0be86",
+      "questionCount": 30
+    },
+    {
+      "id": 7,
+      "title": "第 7 次认证",
+      "year": 2024,
+      "sourceFile": "第7次 CCF PTA编程培训师资认证-T1试卷.pdf",
+      "sourceSha256": "e07cd67f6e38f268701ab60738ff1e579b4d2e2c395d65e7227a17a83b54af4e",
+      "questionCount": 30
+    },
+    {
+      "id": 8,
+      "title": "第 8 次认证",
+      "year": 2025,
+      "sourceFile": "CCF PTA第八次认证-T1试卷.pdf",
+      "sourceSha256": "dfc9e0bb629689869e22a4ebb323997e6a88f6b8882eefa1d9af76b556dc4607",
+      "questionCount": 30
+    },
+    {
+      "id": 9,
+      "title": "第 9 次认证",
+      "year": 2025,
+      "sourceFile": "CCF PTA第九次认证-T1试卷.pdf",
+      "sourceSha256": "2fcfedb50496ec59287b3b1b70e7b1751b97e0b8b43544e1ade8110443ef9c17",
+      "questionCount": 30
+    },
+    {
+      "id": 10,
+      "title": "第 10 次认证",
+      "year": 2026,
+      "sourceFile": "CCF PTA第十次认证- T1试卷.pdf",
+      "sourceSha256": "dbdca260d05a9b0226bdd2819d0f33aa5447f57a31dee2e4658b8bbf40c3bbd6",
+      "questionCount": 30
+    }
+  ]
+}
