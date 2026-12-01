@@ -1,5 +1,6 @@
 import { uid, grade, shuffled, practiceSession, examSession, secondsLeft, recordAttempt, finishExam, validateState } from './core.js';
 import { storageAdapter, STORAGE_KEY } from './storage.js';
+import { PROVIDERS, SAMPLE_LIMIT, collectEvidence, requestAnalysis, summarizeMistakes } from './analysis.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -27,6 +28,7 @@ const timeText = s => `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60
 let data, byId, state, store, warning = '', toastTimer, duration = 45;
 let collectionFilter = { exam:'all', type:'all', search:'' }, onlyWrong = false;
 let dialogAction = null, lastRoute = '';
+let analysisProvider = 'deepseek', analysisRequest, analysisResult, analysisError = '';
 const route = () => location.hash.slice(1) || 'home';
 const go = r => { if (route() === r) { render(); window.scrollTo(0,0); $('#content')?.focus({preventScroll:true}); } else location.hash = r; };
 const save = () => store.save(state);
@@ -53,8 +55,8 @@ function navItem(page, label, name, active, count='') {
 }
 function shell(content) {
   const r = route().split('/')[0];
-  const active = r === 'practice' ? 'home' : r === 'result' ? 'records' : r;
-  const titles = {home:'真题题库',practice:'真题练习',exam:'模拟考试',wrong:'我的错题',favorites:'我的收藏',records:'学习记录',result:'考试回顾',about:'使用说明'};
+  const active = r === 'practice' ? 'home' : r === 'result' ? 'records' : r === 'analysis' ? 'wrong' : r;
+  const titles = {home:'真题题库',practice:'真题练习',exam:'模拟考试',wrong:'我的错题',favorites:'我的收藏',records:'学习记录',result:'考试回顾',about:'使用说明',analysis:'AI 错题分析'};
   return `<aside class="sidebar"><a class="brand" href="#home" aria-label="知序首页"><span class="brand-mark">序</span><div><div class="brand-name">知序</div><div class="brand-sub">LEARN IN ORDER</div></div></a><div class="nav-title">我的备考空间</div><nav class="nav" aria-label="主导航">${navItem('home','真题题库','grid',active)}${navItem('exam','模拟考试','exam',active)}${navItem('wrong','我的错题','wrong',active,state.wrong.length)}${navItem('favorites','我的收藏','star',active,state.favorites.length)}${navItem('records','学习记录','chart',active)}</nav><div class="sidebar-bottom"><div class="side-note"><strong>每一次练习，都算数。</strong><br>不用急着抵达，<br>先把眼前这一题弄懂。</div><a class="about-link" href="#about">${icon('info',15)} 使用说明与题源</a></div></aside><div class="workspace"><header class="topbar"><a class="mobile-brand" href="#home"><span class="brand-mark">序</span>知序</a><div class="breadcrumb"><span class="desktop-crumb">学习空间</span><span class="desktop-crumb">/</span><strong>${titles[r]||'真题题库'}</strong></div><div class="top-actions"><span class="local-chip"><span class="dot"></span>免登录 · 记录保存在本机</span>${button(icon('share',15)+' 分享题库','share','small')}</div></header><main id="content" class="main" tabindex="-1">${warning?`<div class="warning" role="status">${esc(warning)}${button('导出原始记录','export-raw','small')}</div>`:''}${content}<footer class="footer"><div>知序 · PTA T1 真题练习 &nbsp; / &nbsp; 个人整理，非官方考试平台</div><div>记录仅保存在当前浏览器 &nbsp;·&nbsp; <a href="#about">题源与使用说明</a></div></footer></main></div>`;
 }
 function intro(en, title, desc) { return `<div class="page-intro"><div class="eyebrow">${en}</div><h1>${title}</h1><p>${desc}</p></div>`; }
@@ -100,8 +102,157 @@ function collection(kind) {
   const wrong = kind==='wrong';
   const list = state[kind];
   const filtered = list.map(id=>byId[id]).filter(q=>(collectionFilter.exam==='all'||q.examId===Number(collectionFilter.exam))&&(collectionFilter.type==='all'||q.type===collectionFilter.type)&&(!collectionFilter.search||q.stem.includes(collectionFilter.search)||q.topic.includes(collectionFilter.search)));
-  return `${intro(wrong?'MAKE MISTAKES COUNT':'KEEP WHAT MATTERS',wrong?'我的错题':'我的收藏',wrong?'错题不是终点，是下一次进步的起点。掌握后可以手动移出。':'把值得再看一遍的题，留在这里。')}<div class="section-heading"><span class="tag gray">共 ${list.length} 题</span>${list.length?button((wrong?'重练全部错题':'练习全部收藏')+' '+icon('arrow',14),'collection-practice','primary',`data-kind="${kind}"`):''}</div>${list.length?`<div class="filters"><label>届次 <select id="collection-exam"><option value="all">全部届次</option>${data.exams.map(e=>`<option value="${e.id}" ${collectionFilter.exam===String(e.id)?'selected':''}>第 ${e.id} 次</option>`).join('')}</select></label><label>题型 <select id="collection-type"><option value="all">全部题型</option><option value="single" ${collectionFilter.type==='single'?'selected':''}>单选</option><option value="multiple" ${collectionFilter.type==='multiple'?'selected':''}>多选</option></select></label><label class="search"><input id="collection-search" type="search" placeholder="搜索题干或知识点" aria-label="搜索题干或知识点" value="${esc(collectionFilter.search)}"></label></div>${filtered.length?`<div class="list">${filtered.map((q,i)=>`<article class="list-item"><span class="list-no">${String(i+1).padStart(2,'0')}</span><div class="list-item-main"><span class="tag gray">第 ${q.examId} 次 · ${q.type==='single'?'单选':'多选'} ${q.number}</span><h3>${esc(q.stem)}</h3></div><div class="list-actions">${button('练习这题','one-practice','small',`data-id="${q.id}"`)}${button(wrong?'已掌握，移出':'取消收藏',wrong?'mastered':'favorite','small ghost',`data-id="${q.id}"`)}</div></article>`).join('')}</div>`:empty('book','没有找到符合条件的题','试试调整届次、题型或搜索词。')}`:empty(wrong?'check':'star',wrong?'暂时没有待巩固的错题':'收藏你的第一道题',wrong?'练习或交卷后，答错和漏答的题会自动加入这里。':'练习时点击题目右上角的星标，就能在这里找到它。')}`;
+  return `${intro(wrong?'MAKE MISTAKES COUNT':'KEEP WHAT MATTERS',wrong?'我的错题':'我的收藏',wrong?'错题不是终点，是下一次进步的起点。掌握后可以手动移出。':'把值得再看一遍的题，留在这里。')}${wrong ? analysisEntry() : ''}<div class="section-heading"><span class="tag gray">共 ${list.length} 题</span>${list.length?button((wrong?'重练全部错题':'练习全部收藏')+' '+icon('arrow',14),'collection-practice','primary',`data-kind="${kind}"`):''}</div>${list.length?`<div class="filters"><label>届次 <select id="collection-exam"><option value="all">全部届次</option>${data.exams.map(e=>`<option value="${e.id}" ${collectionFilter.exam===String(e.id)?'selected':''}>第 ${e.id} 次</option>`).join('')}</select></label><label>题型 <select id="collection-type"><option value="all">全部题型</option><option value="single" ${collectionFilter.type==='single'?'selected':''}>单选</option><option value="multiple" ${collectionFilter.type==='multiple'?'selected':''}>多选</option></select></label><label class="search"><input id="collection-search" type="search" placeholder="搜索题干或知识点" aria-label="搜索题干或知识点" value="${esc(collectionFilter.search)}"></label></div>${filtered.length?`<div class="list">${filtered.map((q,i)=>`<article class="list-item"><span class="list-no">${String(i+1).padStart(2,'0')}</span><div class="list-item-main"><span class="tag gray">第 ${q.examId} 次 · ${q.type==='single'?'单选':'多选'} ${q.number}</span><h3>${esc(q.stem)}</h3></div><div class="list-actions">${button('练习这题','one-practice','small',`data-id="${q.id}"`)}${button(wrong?'已掌握，移出':'取消收藏',wrong?'mastered':'favorite','small ghost',`data-id="${q.id}"`)}</div></article>`).join('')}</div>`:empty('book','没有找到符合条件的题','试试调整届次、题型或搜索词。')}`:empty(wrong?'check':'star',wrong?'暂时没有待巩固的错题':'收藏你的第一道题',wrong?'练习或交卷后，答错和漏答的题会自动加入这里。':'练习时点击题目右上角的星标，就能在这里找到它。')}`;
 }
+function analysisEntry() {
+  return `
+    <section class="analysis-entry">
+      <div>
+        <h2>AI 错题分析</h2>
+        <p>看看哪些知识点反复答错，哪些一度答对、复练时又错了。</p>
+      </div>
+      <a class="btn primary" href="#analysis">查看错题分析</a>
+    </section>`;
+}
+
+function mistakeAnalysis() {
+  const summary = summarizeMistakes(state, byId);
+  const provider = PROVIDERS[analysisProvider];
+  const shown = analysisResult && analysisResult.evidence === JSON.stringify(collectEvidence(summary))
+    ? analysisResult : null;
+  const topicList = summary.topics.map((topic, index) => `
+    <li class="analysis-topic">
+      <div>
+        <strong>${esc(topic.name)}</strong>
+        <p>${topic.items.length} 道错题 · ${topic.errors} 次实答错误 · ${topic.skips} 次未作答
+          ${topic.relapse ? ` · ${topic.relapse} 道答对后又答错` : ''}
+          ${topic.lastCorrect ? ` · ${topic.lastCorrect} 道最近答对` : ''}</p>
+      </div>
+      ${button('复练','analysis-review-topic','small',`data-topic="${index}" aria-label="复练 ${esc(topic.name)}"`)}
+    </li>`).join('');
+  return `
+    <a class="back" href="#wrong">${icon('back',14)} 返回我的错题</a>
+    <header class="page-intro"><h1>AI 错题分析</h1><p>找出容易混淆的知识点，安排下一轮复习。</p></header>
+    ${summary.total ? `
+      <section class="panel analysis-panel">
+        <h2>错题本统计</h2>
+        <div class="analysis-metrics">
+          <div><strong>${summary.total}</strong><span>错题数</span></div>
+          <div><strong>${summary.repeated}</strong><span>至少答错两次的题</span></div>
+          <div><strong>${summary.relapsed}</strong><span>答对后又答错的题</span></div>
+          <div><strong>${summary.skips}</strong><span>未作答次数</span></div>
+        </div>
+        <details ${summary.topics.length <= 5 ? 'open' : ''}>
+          <summary>按知识点查看 ${summary.topics.length} 组错题</summary>
+          <ul class="analysis-topics">${topicList}</ul>
+        </details>
+      </section>
+      <section class="panel analysis-panel">
+        <h2>生成 AI 复习报告</h2>
+        <form id="analysis-form" autocomplete="off">
+          <div class="analysis-fields">
+            <label>AI 服务商
+              <select id="analysis-provider" ${analysisRequest ? 'disabled' : ''}>
+                ${Object.entries(PROVIDERS).map(([id, entry]) => `
+                  <option value="${id}" ${id === analysisProvider ? 'selected' : ''}>${entry.label}</option>`).join('')}
+              </select>
+            </label>
+            <label>${provider.label} API Key
+              <input id="analysis-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+                maxlength="256" placeholder="粘贴 API Key" required ${analysisRequest ? 'disabled' : ''}>
+            </label>
+          </div>
+          <p class="analysis-note">
+            点击生成后，浏览器会把知识点统计和 ${Math.min(SAMPLE_LIMIT, summary.total)} 道代表题的题干、选项及作答记录直接发送给 ${provider.label}。
+            网站仅在本次请求使用密钥，服务商可能收取 API 用量费用。
+            <a href="${provider.keyPage}" target="_blank" rel="noopener noreferrer">获取 ${provider.label} API Key</a>
+          </p>
+          <div class="analysis-actions">
+            <button class="btn primary" type="submit" ${analysisRequest ? 'disabled' : ''}>
+              ${analysisRequest ? '正在生成报告…' : '发送错题并生成报告'}
+            </button>
+            ${analysisRequest ? button('取消','analysis-cancel','small') : ''}
+          </div>
+          <p class="analysis-status" role="status">${analysisRequest ? `正在等待 ${provider.label} 返回分析` : ''}</p>
+          ${analysisError ? `<p class="analysis-error" role="alert">${esc(analysisError)}</p>` : ''}
+        </form>
+      </section>
+      ${shown ? analysisReport(shown) : ''}
+    ` : empty('wrong','错题本里暂时没有题','练习提交或模拟交卷后，回到错题本生成分析。')}
+  `;
+}
+
+function analysisReport({ report, label }) {
+  return `
+    <section class="panel analysis-panel analysis-report" aria-labelledby="ai-report-title">
+      <div class="analysis-report-header">
+        <h2 id="ai-report-title" tabindex="-1">AI 复习报告</h2>
+        <span class="tag gray">${esc(label)}</span>
+      </div>
+      <p>${esc(report.summary)}</p>
+      ${report.findings.map(item => `
+        <article class="analysis-finding">
+          <h3>${esc(item.topic)}</h3>
+          <p>${esc(item.evidence)}</p>
+          <p><strong>怎么复习</strong> ${esc(item.action)}</p>
+          ${item.questionIds.map(id => {
+            const question = byId[id];
+            const label = `复练第 ${question.examId} 次 · ${question.type === 'single' ? '单选' : '多选'} ${question.number}`;
+            return button(label, 'one-practice', 'small', `data-id="${id}"`);
+          }).join('')}
+        </article>
+      `).join('')}
+      ${report.review.length ? `
+        <h3>复测安排</h3>
+        <ol class="analysis-review">
+          ${report.review.map(item => `<li><strong>${esc(item.when)}</strong> ${esc(item.task)}</li>`).join('')}
+        </ol>
+      ` : ''}
+      <p class="analysis-note">报告依据错题本和代表题生成。复练后的作答结果可以帮助你确认哪些知识点仍不稳定。</p>
+    </section>
+  `;
+}
+
+function cancelAnalysis() {
+  const request = analysisRequest;
+  analysisRequest = null;
+  request?.abort();
+}
+
+async function generateAnalysis(event) {
+  if (event.target.id !== 'analysis-form') return;
+  event.preventDefault();
+  if (analysisRequest || route() !== 'analysis') return;
+
+  const field = $('#analysis-key');
+  const key = field.value.trim();
+  field.value = '';
+  const providerId = analysisProvider;
+  const evidence = collectEvidence(summarizeMistakes(state, byId));
+  if (!evidence.错题总数) return;
+  const request = new AbortController();
+  analysisRequest = request;
+  analysisError = '';
+  const timeout = setTimeout(() => request.abort(new Error('等待 AI 响应超时，请重试或切换服务商。')), 90000);
+  render();
+  try {
+    const report = await requestAnalysis(providerId, key, evidence, request.signal);
+    if (analysisRequest !== request) return;
+    analysisResult = { report, label: PROVIDERS[providerId].label, evidence: JSON.stringify(evidence) };
+  } catch (error) {
+    if (analysisRequest !== request) return;
+    analysisError = error.message;
+  } finally {
+    clearTimeout(timeout);
+    if (analysisRequest === request) {
+      analysisRequest = null;
+      render();
+      if (!analysisError) $('#ai-report-title')?.focus();
+      else $('#analysis-key')?.focus({ preventScroll: true });
+    }
+  }
+}
+
 function reviewResult(id) {
   const result = state.history.find(h=>h.id===id);
   if (!result) return empty('exam','这份成绩还不存在','请先完成一次模拟考试。');
@@ -115,7 +266,7 @@ function records() {
   return `${intro('YOUR LEARNING FOOTPRINT','学习记录','每一次认真作答，都留下了进步的痕迹。')}<div class="section-heading"><span class="tag gray">仅保存在当前浏览器 · 不跨设备同步</span><div style="display:flex;gap:8px">${button(icon('download',14)+' 导出备份','export','small')}${button(icon('upload',14)+' 恢复备份','import','small')}</div></div><section class="stats"><div class="stat"><div><div class="stat-label">累计提交</div><div class="stat-value">${state.attempts.length}<small>次作答</small></div></div></div><div class="stat"><div><div class="stat-label">已练习题目</div><div class="stat-value">${s.done}<small>/ 300 题（去重）</small></div></div></div><div class="stat"><div><div class="stat-label">完成模拟</div><div class="stat-value">${state.history.length}<small>份试卷</small></div></div></div></section>${state.history.length?`<div class="panel" style="margin-bottom:25px"><div class="section-heading"><h2>最近模拟成绩</h2><span class="tag gray">满分 100</span></div><div class="record-bars" role="img" aria-label="最近${Math.min(10,state.history.length)}次模拟成绩：${state.history.slice(0,10).reverse().map(h=>h.score).join('、')}">${state.history.slice(0,10).reverse().map(h=>`<div class="record-bar"><b>${h.score}</b><span style="height:${Math.max(h.score,1)}%"></span><small>第${h.examId}次</small></div>`).join('')}</div></div><div class="section-heading"><h2>模拟考试历史</h2><span class="right-label">点击回顾查看答案与解析</span></div><div class="list">${state.history.map(h=>`<article class="record-card"><div class="record-score">${h.score}</div><div class="record-meta"><h3>第 ${h.examId} 次师资认证 · T1</h3><p>${formatDate(h.endedAt)} · ${h.duration} 分钟制 · 答对 ${h.correctCount} / 30 题</p></div><a class="btn small" href="#result/${h.id}">查看回顾 ${icon('arrow',13)}</a></article>`).join('')}</div>`:empty('chart','还没有模拟考试记录','平时多练一题，考场就多一分从容。')}`;
 }
 function about() {
-  return `${intro('ABOUT ZHIXU','让练习有序，让备考从容','一个为 PTA T1 备考者整理的免费真题练习空间。')}<article class="panel prose"><h2>题目从哪里来？</h2><p>本站依据用户提供的第 1—10 次 CCF PTA T1 试卷整理，共 300 道题。每道题都保留届次、原题号、来源文件和页码；不同届次的重复题分别保留。本站为个人整理的练习工具，非 CCF 官方平台。</p><h2>答案和解析有什么区别？</h2><p>自动判分依据 PDF 所附参考答案。补充解析是本站另行整理的学习说明，不是原卷解析，也不等同于官方结论。原卷存在疑点的题目，会保留原答案并单独提示。涉及法规的说明提供权威来源链接，旧题按题干规定的历史背景理解。</p><h2>怎样计分？</h2><p>每卷 20 道单选，每题 3 分；10 道多选，每题 4 分，共 100 分。多选必须完整选中全部正确选项且不含错误项，少选、多选、错选均得 0 分，漏答也得 0 分。这是本站练习计分规则。练习提交后揭晓答案，模拟考试交卷后统一揭晓。</p><h2>模拟时间如何设置？</h2><p>默认 45 分钟，另可选 60 分钟。45 分钟参考<a href="https://pta.ccf.org.cn/cms/show.action?channelid=0000000114&code=publish_ff80808178ae1c9d0178ae34ff2d000a&newsid=467a0143729f49e39b860f3d06222631&siteid=100000" target="_blank" rel="noopener noreferrer">第十次官方考试安排</a>；较早的部分试卷为 60 分钟。刷新、切换页面和关闭浏览器都不会暂停倒计时，回来时如已到时，将自动交卷。</p><h2>我的记录会上传吗？</h2><p>练习进度、错题、收藏和成绩存放在当前浏览器的本地存储中，本站不把这些记录上传到服务端。更换设备、换浏览器或在不同 App 内打开，不会自动同步；清理浏览器数据会清除记录。建议定期在“学习记录”中导出 JSON 备份，在其他设备恢复。免登录，免费练习，不提供班级管理或收费服务。</p><h2>分享给一起备考的人</h2><p>点击右上角“分享题库”即可复制网址。若社交 App 的内置浏览器限制访问，可复制链接到系统浏览器打开。每个人拥有自己独立的本地练习记录。</p><h2>题源清单</h2><div class="sources-list">${data.exams.map(e=>`${esc(e.sourceFile)}<br>`).join('')}</div><p style="margin-top:20px">题库版本：1.0 · 整理日期：2026 年 11 月 11 日</p></article>`;
+  return `${intro('ABOUT ZHIXU','让练习有序，让备考从容','一个为 PTA T1 备考者整理的免费真题练习空间。')}<article class="panel prose"><h2>题目从哪里来？</h2><p>本站依据用户提供的第 1—10 次 CCF PTA T1 试卷整理，共 300 道题。每道题都保留届次、原题号、来源文件和页码；不同届次的重复题分别保留。本站为个人整理的练习工具，非 CCF 官方平台。</p><h2>答案和解析有什么区别？</h2><p>自动判分依据 PDF 所附参考答案。补充解析是本站另行整理的学习说明，不是原卷解析，也不等同于官方结论。原卷存在疑点的题目，会保留原答案并单独提示。涉及法规的说明提供权威来源链接，旧题按题干规定的历史背景理解。</p><h2>怎样计分？</h2><p>每卷 20 道单选，每题 3 分；10 道多选，每题 4 分，共 100 分。多选必须完整选中全部正确选项且不含错误项，少选、多选、错选均得 0 分，漏答也得 0 分。这是本站练习计分规则。练习提交后揭晓答案，模拟考试交卷后统一揭晓。</p><h2>模拟时间如何设置？</h2><p>默认 45 分钟，另可选 60 分钟。45 分钟参考<a href="https://pta.ccf.org.cn/cms/show.action?channelid=0000000114&code=publish_ff80808178ae1c9d0178ae34ff2d000a&newsid=467a0143729f49e39b860f3d06222631&siteid=100000" target="_blank" rel="noopener noreferrer">第十次官方考试安排</a>；较早的部分试卷为 60 分钟。刷新、切换页面和关闭浏览器都不会暂停倒计时，回来时如已到时，将自动交卷。</p><h2>我的记录会上传吗？</h2><p>练习进度、错题、收藏和成绩存放在当前浏览器的本地存储中，生成 AI 错题报告时，只有在你主动点击发送后，浏览器才会把知识点统计和代表题的作答记录直接发送给所选服务商。API Key 仅用于这次请求。更换设备、换浏览器或在不同 App 内打开，不会自动同步；清理浏览器数据会清除记录。建议定期在“学习记录”中导出 JSON 备份，在其他设备恢复。免登录，免费练习，不提供班级管理或收费服务。</p><h2>分享给一起备考的人</h2><p>点击右上角“分享题库”即可复制网址。若社交 App 的内置浏览器限制访问，可复制链接到系统浏览器打开。每个人拥有自己独立的本地练习记录。</p><h2>题源清单</h2><div class="sources-list">${data.exams.map(e=>`${esc(e.sourceFile)}<br>`).join('')}</div><p style="margin-top:20px">题库版本：1.0 · 整理日期：2026 年 11 月 11 日</p></article>`;
 }
 function render() {
   if (!data) return;
@@ -125,6 +276,7 @@ function render() {
   else if (r==='practice') content=study(false);
   else if (r==='exam') content=state.exam?study(true):examLanding();
   else if (r==='wrong'||r==='favorites') content=collection(r);
+  else if (r==='analysis') content=mistakeAnalysis();
   else if (r==='records') content=records();
   else if (r.startsWith('result/')) content=reviewResult(r.slice(7));
   else if (r==='about') content=about();
@@ -193,6 +345,12 @@ document.addEventListener('click',async event=>{
     save();render();toast(i>=0?'已取消收藏':'已加入收藏');return;
   }
   if (action==='mastered') { state.wrong=state.wrong.filter(id=>id!==el.dataset.id);save();render();toast('已标记掌握，继续保持');return; }
+  if (action==='analysis-cancel') { cancelAnalysis(); render(); return; }
+  if (action==='analysis-review-topic') {
+    const topic = summarizeMistakes(state, byId).topics[Number(el.dataset.topic)];
+    if (topic) launchPractice(topic.items.map(item => item.question.id), `${topic.name} · 错题复练`);
+    return;
+  }
   if (action==='duration') { duration=Number(el.dataset.minutes);render();return; }
   if (action==='start-exam') {
     if (state.exam) { go('exam');toast('请先完成正在进行的模拟考试');return; }
@@ -235,6 +393,15 @@ document.addEventListener('click',async event=>{
   if (action==='practice-complete') {toast(`本轮已提交 ${Object.keys(session.submitted).length} / ${session.ids.length} 题，记录已保存`);go('home');}
 });
 document.addEventListener('change',event=>{
+  if (event.target.id === 'analysis-provider') {
+    if (Object.hasOwn(PROVIDERS, event.target.value)) {
+      analysisProvider = event.target.value;
+      analysisError = '';
+      render();
+      $('#analysis-provider')?.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (event.target.id==='collection-exam') collectionFilter.exam=event.target.value;
   else if (event.target.id==='collection-type') collectionFilter.type=event.target.value;
   else return;
@@ -256,7 +423,14 @@ $('#import-file').addEventListener('change',async event=>{
   } catch(error) {toast('无法恢复：'+(error instanceof SyntaxError?'文件不是有效的 JSON 备份':error.message));}
 });
 $('#dialog').addEventListener('cancel',()=>{dialogAction=null;});
-window.addEventListener('hashchange',()=>{render();});
+document.addEventListener('submit', generateAnalysis);
+window.addEventListener('hashchange',()=>{
+  if (route() !== 'analysis') {
+    cancelAnalysis();
+    analysisError = '';
+  }
+  render();
+});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateTimers();});
 window.addEventListener('storage',event=>{if(event.key===STORAGE_KEY&&store){state=store.load();render();updateTimers();}});
 async function boot() {
