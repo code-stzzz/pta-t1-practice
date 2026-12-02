@@ -1,5 +1,6 @@
 import { uid, grade, shuffled, practiceSession, examSession, secondsLeft, recordAttempt, finishExam, validateState } from './core.js';
 import { storageAdapter, STORAGE_KEY } from './storage.js';
+import { savedApiKey, saveApiKey, validApiKey } from './api-keys.js';
 import { PROVIDERS, SAMPLE_LIMIT, collectEvidence, requestAnalysis, requestPracticeQuestions, summarizeMistakes } from './analysis.js';
 import { BANK_LIMIT, SET_SIZE, findSimilarQuestions, normalizePersonalQuestion, questionLabel, questionOrigin, uniqueQuestions } from './personal-bank.js';
 
@@ -171,9 +172,50 @@ function supplementTargets(summary) {
   });
 }
 
+function apiKeyField(scope, providerId, remembered, busy) {
+  return `<label>${PROVIDERS[providerId].label} API Key
+    <input id="${scope}-key" name="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+      maxlength="256" placeholder="${remembered ? '已保存，可留空或输入新密钥' : '粘贴 API Key'}"
+      ${remembered ? '' : 'required'} ${busy ? 'disabled' : ''}>
+  </label>`;
+}
+
+function forgetKeyButton(providerId, busy) {
+  return button('清除 ' + PROVIDERS[providerId].label + ' 密钥', 'api-key-forget', 'small',
+    `data-provider="${providerId}" ${busy ? 'disabled' : ''}`);
+}
+
+function apiKeyOptions(providerId, remembered, busy) {
+  return `<div class="analysis-actions api-key-actions">
+    <label class="supplement-toggle">
+      <input name="remember-api-key" type="checkbox" ${remembered ? 'checked' : ''} ${busy ? 'disabled' : ''}>
+      在此浏览器记住 API Key
+    </label>
+    ${remembered ? forgetKeyButton(providerId, busy) : ''}
+  </div>`;
+}
+
+function keyForRequest(form, providerId) {
+  const field = form.elements.namedItem('api-key');
+  const stored = savedApiKey(providerId);
+  const key = field.value.trim() || stored;
+  field.value = '';
+  if (!validApiKey(key)) return key;
+  const remember = form.elements.namedItem('remember-api-key').checked;
+  if (remember && key !== stored && !saveApiKey(providerId, key)) {
+    toast('浏览器未能保存密钥，本次仍可调用。');
+  }
+  if (!remember && stored && !saveApiKey(providerId, '')) {
+    toast('浏览器未能清除密钥，请清除该网站的本地数据。');
+  }
+  return key;
+}
+
 function mistakeAnalysis() {
   const summary = summarizeMistakes(state, byId);
   const provider = PROVIDERS[analysisProvider];
+  const savedProviders = Object.keys(PROVIDERS).filter(id => savedApiKey(id));
+  const remembered = savedProviders.includes(analysisProvider);
   const supplements = supplementTargets(summary);
   const topicList = summary.topics.map((topic, index) => `
     <li class="analysis-topic">
@@ -215,14 +257,12 @@ function mistakeAnalysis() {
                   <option value="${id}" ${id === analysisProvider ? 'selected' : ''}>${entry.label}</option>`).join('')}
               </select>
             </label>
-            <label>${provider.label} API Key
-              <input id="analysis-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
-                maxlength="256" placeholder="粘贴 API Key" required ${analysisRequest ? 'disabled' : ''}>
-            </label>
+            ${apiKeyField('analysis', analysisProvider, remembered, analysisRequest)}
           </div>
+          ${apiKeyOptions(analysisProvider, remembered, analysisRequest)}
           <p class="analysis-note">
             点击生成后，浏览器会把知识点统计和 ${Math.min(SAMPLE_LIMIT, summary.total)} 道代表题的题干、选项及作答记录直接发送给 ${provider.label}。
-            网站仅在本次请求使用密钥，服务商可能收取 API 用量费用。
+            勾选记住后，提交时将密钥保存在当前浏览器。共用设备请保持未勾选。服务商可能收取 API 用量费用。
             <a href="${provider.keyPage}" target="_blank" rel="noopener noreferrer">获取 ${provider.label} API Key</a>
           </p>
           <label class="supplement-toggle">
@@ -240,7 +280,11 @@ function mistakeAnalysis() {
           ${analysisError ? `<p class="analysis-error" role="alert">${esc(analysisError)}</p>` : ''}
         </form>
       </section>
-    ` : empty('wrong','错题本里暂时没有题','练习提交或模拟交卷后，回到错题本生成分析。')}
+    ` : `${empty('wrong','错题本里暂时没有题','练习提交或模拟交卷后，回到错题本生成分析。')}
+      ${savedProviders.length ? `<section class="panel analysis-panel api-key-actions">
+        <h2>已保存的 API Key</h2>
+        <div class="analysis-actions">${savedProviders.map(id => forgetKeyButton(id, false)).join('')}</div>
+      </section>` : ''}`}
     ${analysisResult ? analysisReport(analysisResult, summary) : ''}
   `;
 }
@@ -313,7 +357,9 @@ function similarItems(items) {
 function targetedPractice() {
   if (!targetTopic) return empty('book', '先选一个需要复习的知识点', '从错题分析中打开同类题练习。', '返回首页');
   const matching = similarFor(targetTopic);
-  const provider = PROVIDERS[useWeb ? 'deepseek' : targetProvider];
+  const providerId = useWeb ? 'deepseek' : targetProvider;
+  const provider = PROVIDERS[providerId];
+  const remembered = !!savedApiKey(providerId);
   const added = newQuestions.filter(id => Object.hasOwn(byId, id));
   const full = state.personalQuestions.length >= BANK_LIMIT;
   const question = topicAnchors(targetTopic)[0];
@@ -345,14 +391,12 @@ function targetedPractice() {
                 <option value="${id}" ${provider === entry ? 'selected' : ''}>${entry.label}</option>`).join('')}
             </select>
           </label>
-          <label>${provider.label} API Key
-            <input id="target-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
-              maxlength="256" placeholder="粘贴 API Key" required ${targetRequest ? 'disabled' : ''}>
-          </label>
+          ${apiKeyField('target', providerId, remembered, targetRequest)}
         </div>
+        ${apiKeyOptions(providerId, remembered, targetRequest)}
         <p class="analysis-note">点击后会向 ${provider.label} 发送知识点、题型和少量例题题干用于命题和去重。
           ${useWeb ? '搜到的资料会用于改编题目，入库时会保留来源。' : '题目和解析会标为 AI 原创。'}
-          每次最多补 ${SET_SIZE} 道，API 调用可能产生费用。
+          勾选记住后，提交时将密钥保存在当前浏览器。每次最多补 ${SET_SIZE} 道，API 调用可能产生费用。
           <a href="${provider.keyPage}" target="_blank" rel="noopener noreferrer">获取 API Key</a>
         </p>
         <div class="analysis-actions">
@@ -411,9 +455,7 @@ async function generateTargetedQuestions(event) {
   if (event.target.id !== 'targeted-form') return;
   event.preventDefault();
   if (targetRequest || route() !== 'targeted' || !targetTopic) return;
-  const keyField = $('#target-key');
-  const key = keyField.value.trim();
-  keyField.value = '';
+  const providerId = useWeb ? 'deepseek' : targetProvider;
   const anchors = topicAnchors(targetTopic);
   const examples = Object.values(byId).filter(question => question.topic === targetTopic);
   const target = {
@@ -423,6 +465,7 @@ async function generateTargetedQuestions(event) {
     已有题干: [...new Set([...anchors, ...examples].map(question => question.stem))].slice(0, 12)
   };
   if (!target.count) return;
+  const key = keyForRequest(event.target, providerId);
   const request = new AbortController();
   targetRequest = request;
   targetError = '';
@@ -430,7 +473,7 @@ async function generateTargetedQuestions(event) {
   const timeout = setTimeout(() => request.abort(new Error('等待 AI 响应超时，可以重试。')), 120000);
   render();
   try {
-    const rows = await requestPracticeQuestions(useWeb ? 'deepseek' : targetProvider, key, target, useWeb, request.signal);
+    const rows = await requestPracticeQuestions(providerId, key, target, useWeb, request.signal);
     if (targetRequest !== request) return;
     newQuestions = addPersonalQuestions(rows, target.count).map(question => question.id);
     if (!newQuestions.length) targetError = '没有新增题目。返回的题目已存在，或我的题库已满。';
@@ -453,14 +496,12 @@ async function generateAnalysis(event) {
   event.preventDefault();
   if (analysisRequest || route() !== 'analysis') return;
 
-  const field = $('#analysis-key');
-  const key = field.value.trim();
-  field.value = '';
   const providerId = analysisProvider;
   const summary = summarizeMistakes(state, byId);
   const evidence = collectEvidence(summary);
   const supplements = supplementTargets(summary);
   if (!evidence.错题总数) return;
+  const key = keyForRequest(event.target, providerId);
   const request = new AbortController();
   analysisRequest = request;
   analysisError = '';
@@ -499,7 +540,7 @@ function records() {
   return `${intro('YOUR LEARNING FOOTPRINT','学习记录','每一次认真作答，都留下了进步的痕迹。')}<div class="section-heading"><span class="tag gray">仅保存在当前浏览器 · 不跨设备同步</span><div style="display:flex;gap:8px">${button(icon('download',14)+' 导出备份','export','small')}${button(icon('upload',14)+' 恢复备份','import','small')}</div></div><section class="stats"><div class="stat"><div><div class="stat-label">累计提交</div><div class="stat-value">${state.attempts.length}<small>次作答</small></div></div></div><div class="stat"><div><div class="stat-label">已练习题目</div><div class="stat-value">${s.done}<small>/ ${data.questions.length + state.personalQuestions.length} 题（去重）</small></div></div></div><div class="stat"><div><div class="stat-label">完成模拟</div><div class="stat-value">${state.history.length}<small>份试卷</small></div></div></div></section>${state.history.length?`<div class="panel" style="margin-bottom:25px"><div class="section-heading"><h2>最近模拟成绩</h2><span class="tag gray">满分 100</span></div><div class="record-bars" role="img" aria-label="最近${Math.min(10,state.history.length)}次模拟成绩：${state.history.slice(0,10).reverse().map(h=>h.score).join('、')}">${state.history.slice(0,10).reverse().map(h=>`<div class="record-bar"><b>${h.score}</b><span style="height:${Math.max(h.score,1)}%"></span><small>第${h.examId}次</small></div>`).join('')}</div></div><div class="section-heading"><h2>模拟考试历史</h2><span class="right-label">点击回顾查看答案与解析</span></div><div class="list">${state.history.map(h=>`<article class="record-card"><div class="record-score">${h.score}</div><div class="record-meta"><h3>第 ${h.examId} 次师资认证 · T1</h3><p>${formatDate(h.endedAt)} · ${h.duration} 分钟制 · 答对 ${h.correctCount} / 30 题</p></div><a class="btn small" href="#result/${h.id}">查看回顾 ${icon('arrow',13)}</a></article>`).join('')}</div>`:empty('chart','还没有模拟考试记录','平时多练一题，考场就多一分从容。')}`;
 }
 function about() {
-  return `${intro('ABOUT ZHIXU','让练习有序，让备考从容','一个为 PTA T1 备考者整理的免费真题练习空间。')}<article class="panel prose"><h2>题目从哪里来？</h2><p>本站依据用户提供的第 1—10 次 CCF PTA T1 试卷整理，共 300 道题。每道题都保留届次、原题号、来源文件和页码；不同届次的重复题分别保留。本站为个人整理的练习工具，非 CCF 官方平台。</p><h2>答案和解析有什么区别？</h2><p>自动判分依据 PDF 所附参考答案。补充解析是本站另行整理的学习说明，不是原卷解析，也不等同于官方结论。原卷存在疑点的题目，会保留原答案并单独提示。涉及法规的说明提供权威来源链接，旧题按题干规定的历史背景理解。</p><h2>怎样计分？</h2><p>每卷 20 道单选，每题 3 分；10 道多选，每题 4 分，共 100 分。多选必须完整选中全部正确选项且不含错误项，少选、多选、错选均得 0 分，漏答也得 0 分。这是本站练习计分规则。练习提交后揭晓答案，模拟考试交卷后统一揭晓。</p><h2>模拟时间如何设置？</h2><p>默认 45 分钟，另可选 60 分钟。45 分钟参考<a href="https://pta.ccf.org.cn/cms/show.action?channelid=0000000114&code=publish_ff80808178ae1c9d0178ae34ff2d000a&newsid=467a0143729f49e39b860f3d06222631&siteid=100000" target="_blank" rel="noopener noreferrer">第十次官方考试安排</a>；较早的部分试卷为 60 分钟。刷新、切换页面和关闭浏览器都不会暂停倒计时，回来时如已到时，将自动交卷。</p><h2>我的记录会上传吗？</h2><p>练习进度、错题、收藏和成绩存放在当前浏览器的本地存储中，生成 AI 错题报告时，只有在你主动点击发送后，浏览器才会把知识点统计和代表题的作答记录直接发送给所选服务商。API Key 仅用于这次请求。更换设备、换浏览器或在不同 App 内打开，不会自动同步；清理浏览器数据会清除记录。建议定期在“学习记录”中导出 JSON 备份，在其他设备恢复。免登录，免费练习，不提供班级管理或收费服务。</p><h2>分享给一起备考的人</h2><p>点击右上角“分享题库”即可复制网址。若社交 App 的内置浏览器限制访问，可复制链接到系统浏览器打开。每个人拥有自己独立的本地练习记录。</p><h2>题源清单</h2><div class="sources-list">${data.exams.map(e=>`${esc(e.sourceFile)}<br>`).join('')}</div><p style="margin-top:20px">题库版本：1.0 · 整理日期：2026 年 11 月 11 日</p></article>`;
+  return `${intro('ABOUT ZHIXU','让练习有序，让备考从容','一个为 PTA T1 备考者整理的免费真题练习空间。')}<article class="panel prose"><h2>题目从哪里来？</h2><p>本站依据用户提供的第 1—10 次 CCF PTA T1 试卷整理，共 300 道题。每道题都保留届次、原题号、来源文件和页码；不同届次的重复题分别保留。本站为个人整理的练习工具，非 CCF 官方平台。</p><h2>答案和解析有什么区别？</h2><p>自动判分依据 PDF 所附参考答案。补充解析是本站另行整理的学习说明，不是原卷解析，也不等同于官方结论。原卷存在疑点的题目，会保留原答案并单独提示。涉及法规的说明提供权威来源链接，旧题按题干规定的历史背景理解。</p><h2>怎样计分？</h2><p>每卷 20 道单选，每题 3 分；10 道多选，每题 4 分，共 100 分。多选必须完整选中全部正确选项且不含错误项，少选、多选、错选均得 0 分，漏答也得 0 分。这是本站练习计分规则。练习提交后揭晓答案，模拟考试交卷后统一揭晓。</p><h2>模拟时间如何设置？</h2><p>默认 45 分钟，另可选 60 分钟。45 分钟参考<a href="https://pta.ccf.org.cn/cms/show.action?channelid=0000000114&code=publish_ff80808178ae1c9d0178ae34ff2d000a&newsid=467a0143729f49e39b860f3d06222631&siteid=100000" target="_blank" rel="noopener noreferrer">第十次官方考试安排</a>；较早的部分试卷为 60 分钟。刷新、切换页面和关闭浏览器都不会暂停倒计时，回来时如已到时，将自动交卷。</p><h2>我的记录会上传吗？</h2><p>练习进度、错题、收藏和成绩存放在当前浏览器的本地存储中，生成 AI 错题报告时，只有在你主动点击发送后，浏览器才会把知识点统计和代表题的作答记录直接发送给所选服务商。可以按服务商将 API Key 记在本浏览器，分析和补题会共用已保存的密钥。可在错题分析页清除，学习记录的备份不含密钥。更换设备、换浏览器或在不同 App 内打开，不会自动同步；清理浏览器数据会清除记录。建议定期在“学习记录”中导出 JSON 备份，在其他设备恢复。免登录，免费练习，不提供班级管理或收费服务。</p><h2>分享给一起备考的人</h2><p>点击右上角“分享题库”即可复制网址。若社交 App 的内置浏览器限制访问，可复制链接到系统浏览器打开。每个人拥有自己独立的本地练习记录。</p><h2>题源清单</h2><div class="sources-list">${data.exams.map(e=>`${esc(e.sourceFile)}<br>`).join('')}</div><p style="margin-top:20px">题库版本：1.0 · 整理日期：2026 年 11 月 11 日</p></article>`;
 }
 function render() {
   if (!data) return;
@@ -592,6 +633,17 @@ document.addEventListener('click',async event=>{
   }
   if (action==='mastered') { state.wrong=state.wrong.filter(id=>id!==el.dataset.id);save();render();toast('已标记掌握，继续保持');return; }
   if (action==='analysis-cancel') { cancelAnalysis(); render(); return; }
+  if (action==='api-key-forget') {
+    const providerId = el.dataset.provider;
+    if (!Object.hasOwn(PROVIDERS, providerId)) return;
+    if (saveApiKey(providerId, '')) {
+      render();
+      $('#analysis-key')?.focus({ preventScroll: true });
+      $('#target-key')?.focus({ preventScroll: true });
+      toast('已清除 ' + PROVIDERS[providerId].label + ' 密钥');
+    } else toast('浏览器未能清除密钥，请清除该网站的本地数据。');
+    return;
+  }
   if (action==='targeted-open') {
     if (!topicAnchors(el.dataset.topic).length) return;
     cancelTargetedRequest();
@@ -746,6 +798,7 @@ async function boot() {
     if(!response.ok)throw new Error('题库加载失败');
     data=await response.json();originalById=Object.fromEntries(data.questions.map(q=>[q.id,q]));
     store=storageAdapter(originalById,message=>{warning=message;});state=store.load();rebuildQuestionIndex();
+    if (!savedApiKey('deepseek') && savedApiKey('kimi')) analysisProvider = 'kimi';
     render();updateTimers();setInterval(updateTimers,1000);
   } catch(error) {
     $('#app').innerHTML=`<div class="loading-error"><span class="brand-mark" style="margin:auto">序</span><h1>题库暂时未能打开</h1><p>请检查网络连接并刷新页面。如果是本地使用，请通过启动脚本打开网站。</p><button class="btn primary" id="reload">重新加载</button></div>`;

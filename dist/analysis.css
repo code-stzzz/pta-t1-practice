@@ -109,6 +109,9 @@
   font-size: .9375rem;
 }
 .supplement-toggle input { margin: .25rem 0 0; accent-color: #2d634f; }
+.api-key-actions { margin: .75rem 0; }
+.api-key-actions .supplement-toggle { margin-top: 0; }
+.api-key-actions h2 + .analysis-actions { margin-top: .75rem; }
 #supplement-note:empty { margin-block: .75rem; }
 .page-intro p a { text-decoration: underline; }
 

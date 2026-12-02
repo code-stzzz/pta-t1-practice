@@ -4,10 +4,42 @@ import { readFileSync } from 'node:fs';
 import { emptyState, grade, practiceSession, recordAttempt, validateState } from '../dist/core.js';
 import { PROVIDERS, SAMPLE_LIMIT, collectEvidence, requestAnalysis, requestPracticeQuestions, summarizeMistakes } from '../dist/analysis.js';
 import { findSimilarQuestions, uniqueQuestions } from '../dist/personal-bank.js';
+import { savedApiKey, saveApiKey } from '../dist/api-keys.js';
+import { STORAGE_KEY, storageAdapter } from '../dist/storage.js';
 
 const { questions } = JSON.parse(readFileSync(new URL('../dist/data/questions.json', import.meta.url), 'utf8'));
 const byId = Object.fromEntries(questions.map(question => [question.id, question]));
 const wrongChoice = question => [question.options.find(option => !question.answer.includes(option.key)).key];
+
+test('remembered keys are isolated by provider and kept out of study backups', () => {
+  const entries = new Map();
+  const storage = {
+    getItem: key => entries.get(key),
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key)
+  };
+  const study = storageAdapter(byId, () => assert.fail('Study storage should be writable'), storage);
+  study.save(emptyState());
+  assert.equal(saveApiKey('deepseek', 'test-deepseek-key', storage), true);
+  assert.equal(saveApiKey('kimi', 'test-kimi-key', storage), true);
+  assert.equal(saveApiKey('deepseek', 'invalid key', storage), false);
+  assert.equal(savedApiKey('deepseek', storage), 'test-deepseek-key');
+  assert.equal(savedApiKey('kimi', storage), 'test-kimi-key');
+  assert.equal(study.raw(), entries.get(STORAGE_KEY));
+  assert.doesNotMatch(study.raw(), /test-deepseek-key|test-kimi-key/);
+  study.restore(emptyState());
+  assert.equal(saveApiKey('deepseek', '', storage), true);
+  assert.equal(savedApiKey('deepseek', storage), '');
+  assert.equal(savedApiKey('kimi', storage), 'test-kimi-key');
+});
+
+test('key storage failures still allow callers to try using a manually entered key', () => {
+  const fail = () => { throw new Error('Local storage blocked'); };
+  const storage = { getItem: fail, setItem: fail, removeItem: fail };
+  assert.equal(savedApiKey('deepseek', storage), '');
+  assert.equal(saveApiKey('deepseek', 'test-deepseek-key', storage), false);
+  assert.equal(saveApiKey('deepseek', '', storage), false);
+});
 
 function exampleEvidence() {
   const question = questions.find(q => q.type === 'single');

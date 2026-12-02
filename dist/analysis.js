@@ -1,4 +1,5 @@
 import { uid } from './core.js';
+import { validApiKey } from './api-keys.js';
 import { normalizePersonalQuestion, sourceUrl } from './personal-bank.js';
 
 export const SAMPLE_LIMIT = 24;
@@ -164,7 +165,7 @@ function responseError(status) {
 
 async function requestChat(providerId, apiKey, messages, signal, fetcher, extra = {}) {
   if (!Object.hasOwn(PROVIDERS, providerId)) throw new Error('请选择 AI 服务商。');
-  if (!/^[!-~]{8,256}$/.test(apiKey)) throw new Error('请输入有效的 API Key。');
+  if (!validApiKey(apiKey)) throw new Error('请输入有效的 API Key。');
   const provider = PROVIDERS[providerId];
   let response;
   try {
