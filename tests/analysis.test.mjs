@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { emptyState, recordAttempt } from '../dist/core.js';
-import { PROVIDERS, SAMPLE_LIMIT, collectEvidence, requestAnalysis, summarizeMistakes } from '../dist/analysis.js';
+import { emptyState, grade, practiceSession, recordAttempt, validateState } from '../dist/core.js';
+import { PROVIDERS, SAMPLE_LIMIT, collectEvidence, requestAnalysis, requestPracticeQuestions, summarizeMistakes } from '../dist/analysis.js';
+import { findSimilarQuestions, uniqueQuestions } from '../dist/personal-bank.js';
 
 const { questions } = JSON.parse(readFileSync(new URL('../dist/data/questions.json', import.meta.url), 'utf8'));
 const byId = Object.fromEntries(questions.map(question => [question.id, question]));
@@ -14,6 +15,86 @@ function exampleEvidence() {
   recordAttempt(state, question, wrongChoice(question), 'local-only-identity', 'practice', 123456789);
   return collectEvidence(summarizeMistakes(state, byId));
 }
+
+const returnedMessage = message => Response.json({ choices: [{ finish_reason: 'stop', message }] });
+const newQuestion = (topic, stem = '例题：学生在没有奖励时反复练习，主要体现什么？') => ({
+  topic, type: 'single', stem,
+  options: ['内部动机', '外部动机', '惩罚', '负强化'],
+  answer: ['A'], explanation: '练习源于活动本身的兴趣。'
+});
+
+test('recommendation skips the original and its duplicates, and ranks unseen matches ahead of related topics', () => {
+  const anchor = { id: 'original', ...newQuestion('学习动机') };
+  const duplicate = { ...anchor, id: 'other-paper', stem: anchor.stem.replace('：', ':').replace('？', '。') };
+  const tried = { id: 'tried', ...newQuestion(anchor.topic, '学习动机对应例题一。') };
+  const fresh = { id: 'fresh', ...newQuestion(anchor.topic, '学习动机对应例题二。') };
+  const related = { id: 'related', ...newQuestion('自我效能', '自我效能对应例题。') };
+  const unrelated = { id: 'unrelated', ...newQuestion('课堂导入', '课堂导入对应例题。') };
+  const kept = findSimilarQuestions([anchor, duplicate, tried, related, unrelated, fresh], anchor.topic, [anchor], [{ questionId: tried.id }]);
+  assert.deepEqual(kept.map(({ question, exact, tried }) => [question.id, exact, tried]), [
+    ['fresh', true, false], ['tried', true, true], ['related', false, false]
+  ]);
+  assert.equal(uniqueQuestions([duplicate], [anchor], 4).length, 0);
+});
+
+test('report only supplements recognized review topics with the planned type and count', async () => {
+  const evidence = exampleEvidence();
+  const topic = evidence.知识点统计[0].知识点;
+  const row = newQuestion(topic);
+  const report = await requestAnalysis('kimi', 'test-key-123', evidence, undefined, async (url, init) => {
+    const sent = JSON.parse(JSON.parse(init.body).messages[1].content);
+    assert.equal(sent.可补题知识点[0].count, 1);
+    return returnedMessage({ content: JSON.stringify({
+      summary: '需要复测',
+      findings: [],
+      review: [{ when: '次日', task: '复习后再做一题', topics: [topic, '非错题知识点'] }],
+      practiceQuestions: [newQuestion('非错题知识点'), { ...row, type: 'multiple', answer: ['A', 'B'] }, row, { ...row, stem: '超出本次缺题数' }]
+    }) });
+  }, [{ topic, type: 'single', count: 1 }]);
+  assert.deepEqual(report.review[0].topics, [topic]);
+  assert.equal(report.questions.length, 1);
+  assert.equal(report.questions[0].stem, row.stem);
+  assert.equal(report.questions[0].origin, 'generated');
+});
+
+test('web questions retain verified citation metadata and can be graded and restored from a backup', async () => {
+  const topic = '学习动机';
+  const url = 'https://example.org/lesson';
+  const unmatched = 'https://example.org/not-returned';
+  const annotations = [url, unmatched].map(url => ({ type: 'url_citation', url_citation: { url } }));
+  const server_tool_calls = [{ index: 0, calls: [{ type: 'deepseek_web_search', status: 'completed', sources: [{ url, title: '学习资料' }] }] }];
+  const fetcher = async (endpoint, init) => {
+    assert.equal(endpoint, PROVIDERS.deepseek.endpoint);
+    const sent = JSON.parse(init.body);
+    assert.deepEqual(sent.response_format, { type: 'text' });
+    assert.deepEqual(sent.tools.map(tool => tool.type), ['deepseek_web_search', 'deepseek_read_url']);
+    return returnedMessage({ annotations, server_tool_calls, content: JSON.stringify({ questions: [
+      { ...newQuestion(topic), sourceUrl: unmatched },
+      { ...newQuestion(topic), sourceUrl: url }
+    ] }) });
+  };
+  const target = { topic, count: 4, type: 'single' };
+  const items = await requestPracticeQuestions('deepseek', 'test-key-123', target, true, undefined, fetcher);
+  assert.equal(items.length, 1);
+  const [question] = items;
+  assert.deepEqual(question.source, { url, title: '学习资料' });
+  assert.equal(question.origin, 'web');
+  await assert.rejects(requestPracticeQuestions('deepseek', 'test-key-123', target, true, undefined,
+    async () => returnedMessage({ content: '{"questions":[]}', annotations })), /没有返回可核对/);
+  const state = emptyState();
+  delete state.personalQuestions;
+  assert.deepEqual(validateState(state, byId).personalQuestions, []);
+  state.personalQuestions = items;
+  state.practice = { ...practiceSession([question.id], '同类题'), returnTo: 'targeted' };
+  state.practice.answers[question.id] = ['B'];
+  recordAttempt(state, question, ['B'], 'personal-attempt', 'practice', 1);
+  state.practice.submitted[question.id] = 'personal-attempt';
+  state.favorites.push(question.id);
+  const restored = validateState(JSON.parse(JSON.stringify(state)), byId);
+  assert.deepEqual(restored, state);
+  assert.deepEqual(restored.wrong, [question.id]);
+  assert.deepEqual(grade(restored.personalQuestions[0], ['A']), { correct: true, points: 3 });
+});
 
 test('analysis distinguishes a missed answer, repeated wrong choices and errors after a correct review', () => {
   const [question, skipped, removed] = questions.filter(q => q.type === 'single');
